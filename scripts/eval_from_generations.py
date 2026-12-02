@@ -141,6 +141,9 @@ class EvalConfig(Config):
         
         # Precision for computation: "fp32", "fp16", "bf16"
         self.precision = "fp32"
+
+        # Static kernel checker (matches generate_and_eval_single_sample / run_and_check)
+        self.check_kernel = True
         
         # Number of samples per problem to evaluate for pass@k analysis
         self.num_samples_per_problem = 1  # Default to 1 sample per problem
@@ -186,6 +189,7 @@ class ModalEvaluator:
         verbose: bool = False,
         backend: str = "cuda",
         precision: str = "fp32",
+        check_kernel: bool = False,
     ):
         """
         Evaluate a single sample on Modal GPU with automatic retries for GPU attachment failures
@@ -230,6 +234,7 @@ class ModalEvaluator:
                 device=torch.device("cuda:0"),
                 backend=backend,
                 precision=get_torch_dtype_from_string(precision),
+                check_kernel=check_kernel,
             )
         except (torch.cuda.CudaError, torch.AcceleratorError) as e:
             # GPU error detected - retire this container to prevent contamination
@@ -324,6 +329,7 @@ def evaluate_single_sample(
             device=device,
             backend=configs.backend,
             precision=eval.get_torch_dtype_from_string(configs.precision),
+            check_kernel=configs.check_kernel,
         )
         return eval_result
     except Exception as e:
@@ -504,6 +510,7 @@ def batch_eval_modal(
                             verbose=config.verbose,
                             backend=config.backend,
                             precision=config.precision,
+                            check_kernel=config.check_kernel,
                         )
                         futures.append(future)
                 
