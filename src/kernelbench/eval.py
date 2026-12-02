@@ -408,6 +408,7 @@ def eval_kernel_against_ref(
     precision: torch.dtype = torch.float32,
 
     # Guard against potential reward hacking [optional but ongoing enhancement]
+    check_kernel: bool = False,  # run static checker before compiling/running kernel
     check_for_excessive_speedup: bool = True,
     excessive_speedup_threshold: float = 10, # flag if the kernel is more than <excessive_speedup_threshold>x faster than the reference
 ) -> KernelExecResult:
@@ -422,17 +423,48 @@ def eval_kernel_against_ref(
     device: GPU (cuda) device to run the evalutation on
     backend: str, one of 'cuda', 'triton', 'tilelang', or 'cute'
     precision: torch.dtype for computation (note: tilelang only supports fp16)
-    timing_method: str, method to time kernel, see timing.py for more details 
+    timing_method: str, method to time kernel, see timing.py for more details
+    check_kernel: bool, whether to run validate_kernel_static before compilation
 
     ONGOING EFFORT to refactor and modularize this, and adding more tests for eval.
     """
+    metadata = {}  # for storing result metadata
+    backend_lower = backend.lower()
+
+    if check_kernel:
+        from .kernel_static_checker import validate_kernel_static
+
+        precision_str_map = {
+            torch.float32: "fp32",
+            torch.float16: "fp16",
+            torch.bfloat16: "bf16",
+        }
+        precision_str = precision_str_map.get(precision, "fp32")
+        static_valid, static_errors, static_warnings = validate_kernel_static(
+            custom_model_src,
+            backend=backend_lower,
+            precision=precision_str,
+        )
+        if static_warnings:
+            metadata["static_check_warnings"] = static_warnings
+            if verbose:
+                print(f"[Eval] Static check warnings: {static_warnings}")
+        if not static_valid:
+            metadata["static_check_errors"] = static_errors
+            if verbose:
+                print(f"[Eval] Static check failed: {static_errors}")
+            return KernelExecResult(
+                compiled=False,
+                correctness=False,
+                metadata=metadata,
+            )
+
     # TODO: check device is busy
     assert torch.cuda.is_available(), "CUDA is not available, cannot run Eval"
     
     # Backend-GPU vendor validation
     from .utils import get_gpu_vendor
     vendor = get_gpu_vendor(device)
-    backend_lower = backend.lower()
     # HIP is AMD-only
     if backend_lower == "hip" and vendor != "amd":
         raise ValueError(f"HIP backend requires AMD GPU, got {vendor}")
@@ -457,7 +489,6 @@ def eval_kernel_against_ref(
     # TileLang, Triton, and CuTe all use tempfile for proper module loading
     uses_tempfile = backend.lower() in ["triton", "tilelang", "cute"]
     
-    metadata = {}  # for storing result metadata
     metadata["hardware"] = torch.cuda.get_device_name(device=device)
     metadata["device"] = str(device)  # for debugging
 

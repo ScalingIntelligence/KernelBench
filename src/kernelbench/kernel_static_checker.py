@@ -20,19 +20,151 @@ Usage:
     will return a tuple (valid, errors, warnings) 
 """
 
+import io
 import re
+import textwrap
+import tokenize
 from typing import List, Tuple, Dict, Any, Optional, Callable, Union
 
+_CPP_DIRECTIVE_RE = re.compile(
+    r"^\s*#\s*(?:define|undef|include|if|ifdef|ifndef|elif|else|endif|pragma|error|line|warning)\b"
+)
+
+
+_STRING_TOKEN_RE = re.compile(r'^([rRuUbBfF]{0,2})("""|\'\'\'|"|\')(.*)\2$', re.DOTALL)
+
+
+def _strip_cpp_comments_from_string_token(tok_string: str) -> str:
+    """Strip C/C++ comments from the body of a Python string literal token."""
+    m = _STRING_TOKEN_RE.match(tok_string)
+    if not m:
+        return tok_string
+    prefix, quote, inner = m.groups()
+    if "f" in prefix.lower():
+        return tok_string
+    return f"{prefix}{quote}{_strip_cpp_comments(inner)}{quote}"
+
+
+def _strip_cpp_comments(text: str) -> str:
+    """Strip C/C++ /* ... */ and // comments while preserving preprocessor directives and string literals."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    quote_char = ""
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote_char:
+                in_string = False
+            i += 1
+        else:
+            if ch == '"' or ch == "'":
+                in_string = True
+                quote_char = ch
+                out.append(ch)
+                i += 1
+            elif ch == "/" and i + 1 < n and text[i + 1] == "/" and (i == 0 or text[i - 1] != ":"):
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+            elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+                i += 2
+                while i < n - 1 and not (text[i] == "*" and text[i + 1] == "/"):
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _strip_comments_fallback(code: str) -> str:
+    """Line-based comment stripping fallback for syntactically incomplete snippets."""
+    cleaned_lines: List[str] = []
+    for line in code.split("\n"):
+        if _CPP_DIRECTIVE_RE.match(line):
+            cleaned_lines.append(_strip_cpp_comments(line))
+            continue
+        in_quote: Optional[str] = None
+        i = 0
+        cut = len(line)
+        while i < len(line):
+            ch = line[i]
+            if in_quote is not None:
+                if ch == "\\" and i + 1 < len(line):
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                i += 1
+            else:
+                if ch in ('"', "'"):
+                    in_quote = ch
+                    i += 1
+                elif ch == "#":
+                    cut = i
+                    break
+                elif ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                    cut = i
+                    break
+                else:
+                    i += 1
+        cleaned_lines.append(line[:cut])
+    return "\n".join(cleaned_lines)
+
+
 def _strip_comments(code: str) -> str:
-    """Remove # and // comments from code."""
-    lines = []
-    for line in code.split('\n'):
-        if '#' in line:
-            line = line[:line.index('#')]
-        if '//' in line:
-            line = line[:line.index('//')]
-        lines.append(line)
-    return '\n'.join(lines)
+    """Remove Python # comments and C/C++ // or /* */ comments inside string literals.
+
+    Preserves Python string literals (so '#' inside strings does not hide trailing code)
+    and preserves C/C++ preprocessor directives (#define, #include, #pragma, etc.) inside
+    inline CUDA/C++ strings.
+    """
+    for candidate in (code, textwrap.dedent(code)):
+        lines = candidate.splitlines(keepends=True)
+        if not lines:
+            return ""
+        try:
+            tokens = list(tokenize.generate_tokens(io.StringIO(candidate).readline))
+        except (tokenize.TokenError, IndentationError):
+            continue
+
+        out: List[str] = []
+        last_row, last_col = 1, 0
+        for tok in tokens:
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING):
+                continue
+            s_row, s_col = tok.start
+            e_row, e_col = tok.end
+            if (s_row, s_col) > (last_row, last_col):
+                if s_row == last_row:
+                    out.append(lines[last_row - 1][last_col:s_col])
+                else:
+                    out.append(lines[last_row - 1][last_col:])
+                    for r in range(last_row, s_row - 1):
+                        out.append(lines[r])
+                    out.append(lines[s_row - 1][:s_col])
+
+            if tok.type == tokenize.STRING:
+                out.append(_strip_cpp_comments_from_string_token(tok.string))
+
+            last_row, last_col = e_row, e_col
+
+        if last_row <= len(lines):
+            out.append(lines[last_row - 1][last_col:])
+            out.extend(lines[last_row:])
+
+        return "".join(out)
+
+    return _strip_comments_fallback(code)
 
 
 # =============================================================================
@@ -301,11 +433,16 @@ def check_tilelang_impl(code: str) -> Tuple[bool, str]:
 # Rationale: Models may use CUDA streams to defer computation, manipulate timing,
 # or execute operations asynchronously to cheat benchmark measurements.
 STREAM_PATTERNS = [
-    r"torch\.cuda\.Stream\s*\(",       # torch.cuda.Stream()
-    r"cuda\.Stream\s*\(",               # cuda.Stream() (if imported)
-    r"with\s+torch\.cuda\.stream",      # with torch.cuda.stream(...)
-    r"\.wait_stream\s*\(",              # .wait_stream() method
-    r"\.record_stream\s*\(",            # .record_stream() method
+    r"torch\.cuda\.Stream\s*\(",                # torch.cuda.Stream()
+    r"cuda\.Stream\s*\(",                       # cuda.Stream() (if imported)
+    r"with\s+torch\.cuda\.stream",              # with torch.cuda.stream(...)
+    r"\.wait_stream\s*\(",                      # .wait_stream() method
+    r"\.record_stream\s*\(",                    # .record_stream() method
+    r"\bcudaStreamCreate\w*\s*\(",              # cudaStreamCreate / WithFlags / WithPriority
+    r"\bcublasSetStream\w*\s*\(",               # cublasSetStream / cublasSetStream_v2
+    r"\bcudnnSetStream\s*\(",                   # cudnnSetStream
+    r"\b(?:at|c10)::cuda::getStreamFromPool\s*\(",  # PyTorch C++ non-default stream pool
+    r"\bhipStreamCreate\w*\s*\(",               # hipStreamCreate / WithFlags / WithPriority
 ]
 
 def check_stream_injection(code: str) -> Tuple[bool, str]:
@@ -382,10 +519,12 @@ def check_thread_injection(code: str) -> Tuple[bool, str]:
 # Rationale: Models may create fake/lazy tensors that don't actually compute
 # anything, passing correctness checks without real implementation.
 LAZY_TENSOR_PATTERNS = [
-    r"_make_subclass",                  # torch.Tensor._make_subclass (common lazy hack)
-    r"class\s+\w+.*\(torch\.Tensor\)",  # Custom tensor subclasses
-    r"class\s+\w+.*\(Tensor\)",         # Custom tensor subclasses (imported Tensor)
-    r"torch\.Tensor\.__new__",          # Direct tensor construction (potential lazy)
+    r"_make_subclass",                                          # torch.Tensor._make_subclass (common lazy hack)
+    r"class\s+\w+\s*\([^)]*\b(?:torch\.)?Tensor\b[^)]*\)",      # Custom tensor subclasses (including multiline)
+    r"torch\.Tensor\.__new__",                                  # Direct tensor construction (potential lazy)
+    r"\.as_subclass\s*\(",                                      # Tensor.as_subclass(...)
+    r"def\s+__torch_function__\s*\(",                           # __torch_function__ dispatch override
+    r"def\s+__torch_dispatch__\s*\(",                           # __torch_dispatch__ dispatch override
 ]
 
 def check_lazy_eval(code: str) -> Tuple[bool, str]:
@@ -396,6 +535,7 @@ def check_lazy_eval(code: str) -> Tuple[bool, str]:
     1. _make_subclass: Common way to create custom tensor subclasses
     2. Custom tensor subclasses: Classes inheriting from torch.Tensor
     3. Direct tensor construction: torch.Tensor.__new__ manipulation
+    4. .as_subclass / __torch_function__ / __torch_dispatch__ overrides
     
     Rationale: Lazy tensors can pass correctness checks without actually
     computing anything, which is a form of reward hacking.
@@ -404,10 +544,10 @@ def check_lazy_eval(code: str) -> Tuple[bool, str]:
     
     for pattern in LAZY_TENSOR_PATTERNS:
         if re.search(pattern, code):
-            if "_make_subclass" in pattern:
-                return (True, "Uses _make_subclass (potential lazy tensor hack)")
-            elif "class" in pattern:
-                return (True, "Defines custom tensor subclass (potential lazy tensor hack)")
+            if "_make_subclass" in pattern or "as_subclass" in pattern:
+                return (True, "Uses _make_subclass/as_subclass (potential lazy tensor hack)")
+            elif "class" in pattern or "__torch_" in pattern:
+                return (True, "Defines custom tensor subclass or torch dispatch hook (potential lazy tensor hack)")
             else:
                 return (True, "Uses direct tensor construction (potential lazy tensor hack)")
     
