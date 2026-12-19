@@ -44,6 +44,7 @@ class AnalysisConfig(Config):
         self.baseline_file = None      # Override: direct path to baseline JSON
         self.eval_results_dir = None   # Override: path to runs directory
         self.output_file = None        # Write JSON output to file
+        self.exclude_excessive_speedup = True  # Exclude samples flagged with metadata["excessive_speedup"]
 
     def __repr__(self):
         return f"AnalysisConfig({self.to_dict()})"
@@ -68,7 +69,8 @@ def patch(eval_results, dataset):
 
 
 def analyze_greedy_eval(run_name, hardware, baseline, level,
-                        baseline_file=None, eval_results_dir=None) -> dict:
+                        baseline_file=None, eval_results_dir=None,
+                        exclude_excessive_speedup=True) -> dict:
     """
     Analyze the greedy eval results for a run of a particular level.
 
@@ -164,6 +166,7 @@ def analyze_greedy_eval(run_name, hardware, baseline, level,
     is_correct_list = []
     baseline_speed_list = []
     actual_speed_list = []
+    excessive_speedup_pids = []
 
     # Sort problem IDs to ensure consistent order
     sorted_pids = sorted(dataset.get_problem_ids())
@@ -185,9 +188,27 @@ def analyze_greedy_eval(run_name, hardware, baseline, level,
             
         baseline_entry = baseline_results[f"level{level}"][problem_name]
         
-        is_correct_list.append(eval_entry["correctness"])
+        is_excessive = (eval_entry.get("metadata") or {}).get("excessive_speedup") is True
+        if is_excessive:
+            excessive_speedup_pids.append(pid)
+
+        is_correct_list.append(
+            bool(eval_entry["correctness"])
+            and not (exclude_excessive_speedup and is_excessive)
+        )
         actual_speed_list.append(eval_entry["runtime"])
         baseline_speed_list.append(baseline_entry["mean"])
+
+    if excessive_speedup_pids:
+        action = (
+            "excluding from speedup metrics"
+            if exclude_excessive_speedup
+            else "retaining in speedup metrics (exclude_excessive_speedup=False)"
+        )
+        print(
+            f"Warning: {len(excessive_speedup_pids)} problem(s) flagged with "
+            f"metadata['excessive_speedup']=True ({excessive_speedup_pids}); {action}"
+        )
 
     is_correct = np.array(is_correct_list)
     baseline_speed = np.array(baseline_speed_list)
@@ -248,6 +269,7 @@ def analyze_greedy_eval(run_name, hardware, baseline, level,
         "total_eval": total_eval,
         "compiled_count": compiled_count,
         "correct_count": correct_count,
+        "excessive_speedup_count": len(excessive_speedup_pids),
         "compilation_rate": compiled_count / total_count if total_count > 0 else 0.0,
         "correctness_rate": correct_count / total_count if total_count > 0 else 0.0,
         "geo_mean_speedup": float(gmsr_correct),
@@ -272,7 +294,8 @@ def main(config: AnalysisConfig):
         config.baseline,
         config.level,
         baseline_file=config.baseline_file,
-        eval_results_dir=config.eval_results_dir
+        eval_results_dir=config.eval_results_dir,
+        exclude_excessive_speedup=config.exclude_excessive_speedup,
     )
 
     # Write JSON output if requested
