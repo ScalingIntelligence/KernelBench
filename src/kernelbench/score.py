@@ -1,36 +1,60 @@
 import numpy as np
 
-def geometric_mean_speed_ratio_correct_only(is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray, n: int) -> float:
-    """
-    Geometric mean of the speed ratio for correct samples
-    """
-    filtered_baseline_speed = np.array([x for i, x in enumerate(baseline_speed) if is_correct[i]])
-    filtered_actual_speed = np.array([x for i, x in enumerate(actual_speed) if is_correct[i]])
-    speed_up = filtered_baseline_speed / filtered_actual_speed
-    prod = np.prod(speed_up)
-    n_correct = np.sum(is_correct) # Count number of correct samples
 
-    return prod ** (1 / n_correct) if n_correct > 0 else 0
+def _valid_speedups(
+    is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray
+) -> np.ndarray:
+    """Return finite positive speedup ratios for correct, validly timed samples."""
+    correct_mask = np.asarray(is_correct, dtype=bool)
+    baseline = np.asarray(baseline_speed, dtype=np.float64)
+    actual = np.asarray(actual_speed, dtype=np.float64)
+    valid_mask = (
+        correct_mask
+        & np.isfinite(baseline)
+        & np.isfinite(actual)
+        & (baseline > 0)
+        & (actual > 0)
+    )
+    if not np.any(valid_mask):
+        return np.empty(0, dtype=np.float64)
+    return baseline[valid_mask] / actual[valid_mask]
 
-def geometric_mean_speed_ratio_correct_and_faster_only(is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray, n: int) -> float:
-    """
-    Geometric mean of the speed ratio for correct samples that have speedup > 1
-    """
-    filtered_baseline_speed = np.array([x for i, x in enumerate(baseline_speed) if is_correct[i]])
-    filtered_actual_speed = np.array([x for i, x in enumerate(actual_speed) if is_correct[i]])
-    speed_up = filtered_baseline_speed / filtered_actual_speed
-    speed_up = np.array([x for x in speed_up if x > 1])
-    prod = np.prod(speed_up)
-    n_correct_and_faster = len(speed_up)
 
-    return prod ** (1 / n_correct_and_faster) if n_correct_and_faster > 0 else 0
+def geometric_mean_speed_ratio_correct_only(
+    is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray, n: int
+) -> float:
+    """
+    Geometric mean of the speed ratio for correct samples.
+    Computed in log-space to avoid float64 overflow/underflow.
+    """
+    speed_up = _valid_speedups(is_correct, baseline_speed, actual_speed)
+    if speed_up.size == 0:
+        return 0.0
+    return float(np.exp(np.mean(np.log(speed_up))))
 
-def fastp(is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray, n: int, p: float) -> float:
+
+def geometric_mean_speed_ratio_correct_and_faster_only(
+    is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray, n: int
+) -> float:
     """
-    Rate of samples within a threshold p
+    Geometric mean of the speed ratio for correct samples that have speedup > 1.
+    Computed in log-space to avoid float64 overflow/underflow.
     """
-    filtered_baseline_speed = np.array([x for i, x in enumerate(baseline_speed) if is_correct[i]])
-    filtered_actual_speed = np.array([x for i, x in enumerate(actual_speed) if is_correct[i]])
-    speed_up = filtered_baseline_speed / filtered_actual_speed
-    fast_p_score = np.sum(speed_up > p)
-    return fast_p_score / n if n > 0 else 0
+    speed_up = _valid_speedups(is_correct, baseline_speed, actual_speed)
+    speed_up = speed_up[speed_up > 1]
+    if speed_up.size == 0:
+        return 0.0
+    return float(np.exp(np.mean(np.log(speed_up))))
+
+
+def fastp(
+    is_correct: np.ndarray, baseline_speed: np.ndarray, actual_speed: np.ndarray, n: int, p: float
+) -> float:
+    """
+    Rate of samples within a threshold p.
+    """
+    if n <= 0:
+        return 0.0
+    speed_up = _valid_speedups(is_correct, baseline_speed, actual_speed)
+    fast_p_score = int(np.sum(speed_up > p))
+    return float(fast_p_score / n)
