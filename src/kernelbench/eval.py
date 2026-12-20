@@ -8,6 +8,7 @@ import json
 import linecache
 import os, subprocess
 import random
+import re
 import sys
 import tempfile
 import traceback
@@ -30,6 +31,18 @@ REPO_TOP_PATH = os.path.abspath(
     )
 )
 KERNEL_BENCH_PATH = os.path.join(REPO_TOP_PATH, "KernelBench")
+
+
+_LOCK_ERROR_RE = re.compile(
+    r"(?:\block(?:ed)?\b|\blockfile\b|lock\s+file|fcntl|file\s+lock|resource\s+temporarily\s+unavailable)",
+    re.IGNORECASE,
+)
+
+
+def _is_compile_lock_error(error: Exception) -> bool:
+    """Return True if an exception indicates a concurrent compilation lock/file error."""
+    msg = str(error)
+    return bool(_LOCK_ERROR_RE.search(msg)) or "No such file or directory" in msg
 
 
 def get_error_name(e: Exception) -> str:
@@ -527,7 +540,7 @@ def eval_kernel_against_ref(
         )
         # TODO: add metadata for compilation error (how to we get the compilation error message?)
 
-        if "lock" in str(e) or "No such file or directory" in str(e):
+        if _is_compile_lock_error(e):
             # this is a lock file error, likely due to concurrent compilation
             # this does not necessarily mean the compilation failed, but we should retry
             print(
