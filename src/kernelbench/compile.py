@@ -26,7 +26,7 @@ class WorkArgs:
     sample_id: int
     device: torch.device
 
-def compile_single_sample(work_args: WorkArgs, config: dict) -> tuple[bool, str]:
+def compile_single_sample(work_args: WorkArgs, config: dict) -> tuple[bool, str, str | None]:
 
     problem_id = work_args.problem_id 
     sample_id = work_args.sample_id
@@ -41,7 +41,7 @@ def compile_single_sample(work_args: WorkArgs, config: dict) -> tuple[bool, str]
 
     if not os.path.exists(kernel_src_path):
         print(f"[ERROR] Kernel source file not found for Problem ID: {problem_id}, Sample ID: {sample_id}")
-        return False, "Kernel source file not found"
+        return False, "", "Kernel source file not found"
 
     with open(kernel_src_path, "r") as f:
         kernel_src = f.read()

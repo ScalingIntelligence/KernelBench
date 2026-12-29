@@ -426,14 +426,16 @@ def remove_cache_dir(cache_dir: str, run_name: str, problem_id, sample_id):
         cache_dir, run_name, f"{problem_id}", f"{sample_id}"
     )
     print(f"cache_dir to remove: {problem_cache_dir}")
-    if os.path.exists(cache_dir):
+    if os.path.exists(problem_cache_dir):
         try:
-            shutil.rmtree(cache_dir, ignore_errors=True)
+            shutil.rmtree(problem_cache_dir, ignore_errors=True)
             print(
                 f"\n[INFO] Removed cached folder for Problem ID: {problem_id}, Sample ID: {sample_id}"
             )
         except Exception as e:
-            print(f"\n[WARNING] Failed to remove cache directory {cache_dir}: {str(e)}")
+            print(
+                f"\n[WARNING] Failed to remove cache directory {problem_cache_dir}: {str(e)}"
+            )
 
 
 def batch_eval_modal(
@@ -715,7 +717,19 @@ def check_if_eval_exists_local(
     if os.path.exists(eval_file_path):
         with open(eval_file_path, "r") as f:
             eval_results = json.load(f)
-        return str(problem_id) in eval_results
+        problem_results = eval_results.get(str(problem_id))
+        if isinstance(problem_results, list):
+            return any(
+                isinstance(entry, dict) and entry.get("sample_id") == sample_id
+                for entry in problem_results
+            )
+        if isinstance(problem_results, dict):
+            if "sample_id" in problem_results:
+                return problem_results.get("sample_id") == sample_id
+            if str(sample_id) in problem_results or sample_id in problem_results:
+                return True
+            if "compiled" in problem_results:
+                return sample_id == 0
     return False
 
 
@@ -899,13 +913,20 @@ def calculate_pass_at_k(eval_file_path: str, k_values: list[int]) -> dict:
         # Calculate pass@k for each k value
         pass_at_k_metrics = {}
         for k in k_values:
+            if total_samples == 0:
+                print(
+                    f"[WARNING] No evaluated samples for problem {problem_id}. Setting pass@{k}=0.0."
+                )
+                pass_at_k_metrics[f"pass@{k}"] = 0.0
+                continue
+
+            effective_k = min(k, total_samples)
             if k > total_samples:
                 print(
                     f"[WARNING] k={k} is greater than total samples {total_samples} for problem {problem_id}. Using k={total_samples}."
                 )
-                k = total_samples
 
-            pass_at_k = calc_pass_at_k(total_samples, correct_samples, k)
+            pass_at_k = float(calc_pass_at_k(total_samples, correct_samples, effective_k))
             pass_at_k_metrics[f"pass@{k}"] = pass_at_k
 
         pass_at_k_results[problem_id] = {
