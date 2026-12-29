@@ -249,7 +249,7 @@ def build_compile_cache_legacy(
     custom_model_src: str,
     verbose: bool = False,
     build_dir: os.PathLike = None,
-) -> tuple[bool, str, str]:
+) -> tuple[bool, str, str | None]:
     """
     Try to build the compiled cuda code for sample and store in the cache directory
     Should be able to run on CPUs to do this massively in parallel
@@ -258,7 +258,7 @@ def build_compile_cache_legacy(
 
     NOTE: currently stdout_buffer does not capture all the compiler warning and failure messages
     Returns:
-        tuple[bool, str]: whether compilation is successful, stdout content as string
+        tuple[bool, str, str | None]: whether compilation is successful, stdout content, error message
     """
     context = {}
     stdout_buffer = StringIO()
@@ -272,8 +272,14 @@ def build_compile_cache_legacy(
 
         # Capture stdout during compilation
         with redirect_stdout(stdout_buffer), redirect_stderr(stdout_buffer):
-            load_custom_model(custom_model_src, context, build_dir)
+            model_new = load_custom_model(custom_model_src, context, build_dir)
             # sys.stdout.flush()
+
+        if model_new is None:
+            error_msg = "Failed to load ModelNew (syntax error or ModelNew not found)"
+            if verbose:
+                print(f"[Compilation] {error_msg}")
+            return False, stdout_buffer.getvalue(), error_msg
 
         if verbose:
             print(f"[Compilation] Compilation Successful, saved cache at: {build_dir}")
@@ -290,7 +296,7 @@ def build_compile_cache(
     custom_model_src: str,
     verbose: bool = False,
     build_dir: os.PathLike = None,
-) -> tuple[bool, str, str]:
+) -> tuple[bool, str, str | None]:
     """
     Try to build the compiled cuda code for sample and store in the cache directory
     Should be able to run on CPUs to do this massively in parallel
@@ -299,7 +305,7 @@ def build_compile_cache(
     # try do this with a subprocess
     NOTE: currently stdout_buffer does not capture all the compiler warning and failure messages
     Returns:
-        tuple[bool, str]: whether compilation is successful, stdout content as string
+        tuple[bool, str, str | None]: whether compilation is successful, stdout content, error message
     """
     context = {}
     stdout_buffer = StringIO()
@@ -313,8 +319,14 @@ def build_compile_cache(
 
         # Capture stdout during compilation
         with redirect_stdout(stdout_buffer), redirect_stderr(stdout_buffer):
-            load_custom_model(custom_model_src, context, build_dir)
+            model_new = load_custom_model(custom_model_src, context, build_dir)
             # sys.stdout.flush()
+
+        if model_new is None:
+            error_msg = "Failed to load ModelNew (syntax error or ModelNew not found)"
+            if verbose:
+                print(f"[Compilation] {error_msg}")
+            return False, stdout_buffer.getvalue(), error_msg
 
         if verbose:
             print(f"[Compilation] Compilation Successful, saved cache at: {build_dir}")
